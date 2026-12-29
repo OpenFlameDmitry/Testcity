@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Городок</title>
+  <meta name="theme-color" content="#4a5a78">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="style.css?v=77030e6">
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <div id="top" class="chip">
+    <b>Городок</b>
+    <span id="fps">— кадр/с</span>
+    <span id="seed"></span>
+    <small id="build"></small>
+  </div>
+
+  <div id="actions">
+    <button id="btn-home" type="button">К стоянке</button>
+    <button id="btn-reveal" type="button">Вся карта</button>
+    <button id="btn-new" type="button">Новая карта</button>
+    <button id="btn-full" type="button">Весь экран</button>
+  </div>
+
+  <div id="info" class="chip" hidden>
+    <b id="info-title"></b>
+    <span id="info-text"></span>
+    <button id="info-close" type="button" aria-label="Закрыть">✕</button>
+  </div>
+
+  <div id="loading">Строим мир…</div>
+
+  <div id="rotate">
+    <div class="phone"></div>
+    <p>Поверните телефон горизонтально</p>
+  </div>
+
+  <script type="module" src="game.js?v=77030e6"></script>
+</body>
+</html>
