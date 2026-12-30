@@ -88,43 +88,57 @@ function tileObjects(map, depth, x, z, put) {
   }
 }
 
-export function buildScatter(map, material) {
+export function createScatter(map, material) {
   const group = new THREE.Group();
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
   const depth = mountainDepth(map);
+  const across = Math.ceil(map.size / CHUNK);
+  const chunks = [];
 
-  for (let z0 = 0; z0 < map.size; z0 += CHUNK) {
-    for (let x0 = 0; x0 < map.size; x0 += CHUNK) {
-      const lists = new Map();
-      const put = (name, x, z, turn, scale) => {
-        if (!lists.has(name)) lists.set(name, []);
-        lists.get(name).push([x, z, turn, scale]);
-      };
-      for (let z = z0; z < Math.min(z0 + CHUNK, map.size); z++) {
-        for (let x = x0; x < Math.min(x0 + CHUNK, map.size); x++) {
-          tileObjects(map, depth, x, z, put);
-        }
-      }
-
-      for (const [name, items] of lists) {
-        const mesh = new THREE.InstancedMesh(getModel(name), material, items.length);
-        items.forEach(([x, z, turn, scale], n) => {
-          dummy.position.set(x, 0, z);
-          dummy.rotation.set(0, turn, 0);
-          const tall = name.startsWith('mountain') ? 1 + hash(Math.floor(x * 10), Math.floor(z * 10), 61) * 0.3 : 1;
-          dummy.scale.set(scale, scale * tall, scale);
-          dummy.updateMatrix();
-          mesh.setMatrixAt(n, dummy.matrix);
-          // Чуть разные оттенки, у гор — заметнее, чтобы склоны не сливались.
-          const range = name.startsWith('mountain') ? 0.26 : 0.14;
-          const light = 1 + (hash(Math.floor(x * 10), Math.floor(z * 10), 60) - 0.5) * range;
-          mesh.setColorAt(n, tint.setRGB(light, light, light));
-        });
-        mesh.computeBoundingSphere();
-        group.add(mesh);
+  function build(x0, z0) {
+    const chunk = new THREE.Group();
+    const lists = new Map();
+    const put = (name, x, z, turn, scale) => {
+      if (!lists.has(name)) lists.set(name, []);
+      lists.get(name).push([x, z, turn, scale]);
+    };
+    for (let z = z0; z < Math.min(z0 + CHUNK, map.size); z++) {
+      for (let x = x0; x < Math.min(x0 + CHUNK, map.size); x++) {
+        const i = z * map.size + x;
+        // Под постройками и дорогами природу не видно.
+        if (!map.roads[i] && !map.occupied[i]) tileObjects(map, depth, x, z, put);
       }
     }
+
+    for (const [name, items] of lists) {
+      const mesh = new THREE.InstancedMesh(getModel(name), material, items.length);
+      items.forEach(([x, z, turn, scale], n) => {
+        dummy.position.set(x, 0, z);
+        dummy.rotation.set(0, turn, 0);
+        const tall = name.startsWith('mountain') ? 1 + hash(Math.floor(x * 10), Math.floor(z * 10), 61) * 0.3 : 1;
+        dummy.scale.set(scale, scale * tall, scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(n, dummy.matrix);
+        // Чуть разные оттенки, у гор — заметнее, чтобы склоны не сливались.
+        const range = name.startsWith('mountain') ? 0.26 : 0.14;
+        const light = 1 + (hash(Math.floor(x * 10), Math.floor(z * 10), 60) - 0.5) * range;
+        mesh.setColorAt(n, tint.setRGB(light, light, light));
+      });
+      mesh.computeBoundingSphere();
+      chunk.add(mesh);
+    }
+    return chunk;
   }
-  return group;
+
+  const rebuild = (k) => {
+    if (chunks[k]) {
+      group.remove(chunks[k]);
+      for (const mesh of chunks[k].children) mesh.dispose();
+    }
+    chunks[k] = build((k % across) * CHUNK, Math.floor(k / across) * CHUNK);
+    group.add(chunks[k]);
+  };
+  for (let k = 0; k < across * across; k++) rebuild(k);
+  return { group, rebuild };
 }

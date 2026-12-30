@@ -14,10 +14,12 @@ const TAP_TIME = 500;
 const clamp = THREE.MathUtils.clamp;
 
 export class CameraRig {
-  constructor(camera, element, { onTap }) {
+  constructor(camera, element, { onTap, onGrab }) {
     this.camera = camera;
     this.element = element;
     this.onTap = onTap;
+    // Можно «взять» заготовку пальцем: тогда двигается она, а не карта.
+    this.onGrab = onGrab;
     this.size = 128;
     this.target = new THREE.Vector3();
     this.distance = HOME_DISTANCE;
@@ -98,8 +100,10 @@ export class CameraRig {
       if (this.pointers.size === 1) {
         this.tap = { x: e.clientX, y: e.clientY, time: performance.now() };
         this.anchor = this.groundAt(e.clientX, e.clientY);
+        this.grab = this.onGrab?.(e.clientX, e.clientY) ?? null;
       } else {
         this.tap = null;
+        this.grab = null;
         if (this.pointers.size === 2) this.startPinch();
       }
     });
@@ -113,6 +117,10 @@ export class CameraRig {
       if (this.pointers.size === 1) {
         if (this.tap && Math.hypot(e.clientX - this.tap.x, e.clientY - this.tap.y) < TAP_SLOP) return;
         this.tap = null;
+        if (this.grab) {
+          this.grab(e.clientX, e.clientY);
+          return;
+        }
         const before = this.target.clone();
         this.holdAt(this.anchor, e.clientX, e.clientY);
         const now = performance.now();
@@ -137,6 +145,7 @@ export class CameraRig {
         }
         this.tap = null;
         this.pinch = null;
+        this.grab = null;
       } else if (this.pointers.size === 1) {
         // После щипка оставшийся палец тащит карту дальше без рывка.
         const [rest] = this.pointers.values();

@@ -5,8 +5,11 @@
 
 import { NATURE } from './nature.js';
 import { PLACES } from './places.js';
+import { BUILDINGS } from './buildings.js';
+import { DECOR } from './decor.js';
+import { KIND, hash } from '../codes.js';
 
-const builders = { ...NATURE, ...PLACES };
+const builders = { ...NATURE, ...PLACES, ...BUILDINGS, ...DECOR, banner: PLACES.flag };
 const cache = new Map();
 
 export function getModel(name) {
@@ -18,3 +21,34 @@ export function getModel(name) {
   }
   return geometry;
 }
+
+const BY_KIND = {
+  [KIND.TOWNHALL]: 'townhall',
+  [KIND.FARM]: 'farm',
+  [KIND.WINDMILL]: 'windmill',
+  [KIND.LUMBER]: 'lumber',
+  [KIND.QUARRY]: 'quarry',
+  [KIND.MINE]: 'mine',
+  [KIND.FISHER]: 'fisher',
+  [KIND.WAREHOUSE]: 'warehouse',
+  [KIND.MARKET]: 'market',
+  [KIND.SAGE_TOWER]: 'sageTower',
+  [KIND.CASTLE]: 'castle',
+  [KIND.GATE]: 'gate',
+  [KIND.TOWER]: 'tower',
+  [KIND.OAK]: 'oak',
+  [KIND.PINE]: 'pine',
+  [KIND.BIRCH]: 'birch',
+  [KIND.FLOWERBED]: 'flowerbed',
+  [KIND.BENCH]: 'bench',
+  [KIND.LANTERN]: 'lantern',
+  [KIND.WELL]: 'well',
+  [KIND.FOUNTAIN]: 'fountain',
+  [KIND.STATUE]: 'statue',
+  [KIND.HAYSTACK]: 'haystack',
+  [KIND.BANNER]: 'banner',
+};
+
+/** Модель постройки. Домов три вида: какой достанется — зависит от места. */
+export const modelName = (kind, x, y) =>
+  kind === KIND.HOUSE ? `house${Math.floor(hash(x, y, 70) * 3)}` : BY_KIND[kind];

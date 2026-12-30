@@ -28,6 +28,9 @@ export function createUi(build, { onCloseInfo }) {
     setReveal(on) {
       $('btn-reveal').textContent = on ? 'Вернуть туман' : 'Вся карта';
     },
+    setUndo(possible) {
+      $('btn-undo').hidden = !possible;
+    },
     showInfo(title, text) {
       $('info-title').textContent = title;
       $('info-text').textContent = text;
@@ -35,6 +38,38 @@ export function createUi(build, { onCloseInfo }) {
     },
     hideInfo() {
       $('info').hidden = true;
+    },
+    /** Панель выбранного инструмента. */
+    showTool({ name, hint, bad, action, turn, undo, danger }) {
+      $('tool-name').textContent = name;
+      $('tool-hint').textContent = hint;
+      $('tool-hint').classList.toggle('bad', bad);
+      $('tool-ok').hidden = !action;
+      $('tool-ok').textContent = action ?? '';
+      $('tool-ok').disabled = bad;
+      $('tool-ok').classList.toggle('danger', !!danger);
+      $('tool-rotate').hidden = !turn;
+      $('tool-rotate').textContent = turn ?? '';
+      $('tool-undo').hidden = !undo;
+      $('tool').hidden = false;
+    },
+    hideTool() {
+      $('tool').hidden = true;
+    },
+    /** Вопрос «да или нет». */
+    confirm(text, yes) {
+      $('confirm-text').textContent = text;
+      $('confirm-yes').textContent = yes;
+      $('confirm').hidden = false;
+      return new Promise((resolve) => {
+        const answer = (value) => () => {
+          $('confirm').hidden = true;
+          $('confirm-yes').onclick = $('confirm-no').onclick = null;
+          resolve(value);
+        };
+        $('confirm-yes').onclick = answer(true);
+        $('confirm-no').onclick = answer(false);
+      });
     },
     ready() {
       $('loading').hidden = true;

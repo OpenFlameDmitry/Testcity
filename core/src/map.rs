@@ -113,6 +113,7 @@ impl Map {
         map.add_sand(s);
         map.grow_forests(s, &mut rng);
         map.place_start(&mut rng);
+        map.ensure_pond(&mut rng);
         map.place_resources(s, &mut rng);
         map.place_secrets(s, &mut rng);
         map.decorate(s, &mut rng);
@@ -328,6 +329,56 @@ impl Map {
         }
         let i = self.index(self.start.0, self.start.1);
         self.features[i] = Feature::Camp;
+    }
+
+    /// Реки обходят середину карты стороной. Если воды рядом нет, появляется пруд —
+    /// иначе рыбакам негде селиться.
+    fn ensure_pond(&mut self, rng: &mut Rng) {
+        let near = self
+            .ring(self.start, 0.0, 13.0)
+            .filter(|&(x, y)| self.terrain[self.index(x, y)] == Terrain::Water)
+            .count();
+        if near >= 6 {
+            return;
+        }
+        for _ in 0..200 {
+            let angle = rng.f32() * std::f32::consts::TAU;
+            let away = 9.5 + rng.f32() * 1.5;
+            let center = (
+                self.start.0 + (angle.cos() * away).round() as i32,
+                self.start.1 + (angle.sin() * away).round() as i32,
+            );
+            let squash = 0.75 + rng.f32() * 0.5;
+            let cells: Vec<(i32, i32)> = self
+                .ring(center, 0.0, 3.4)
+                .filter(|&(x, y)| {
+                    let (dx, dy) = ((x - center.0) as f32 * squash, (y - center.1) as f32 / squash);
+                    (dx * dx + dy * dy).sqrt() <= 2.3 + rng.f32() * 0.4
+                })
+                .collect();
+            let blocked = cells.iter().any(|&(x, y)| {
+                self.terrain[self.index(x, y)] == Terrain::Mountain || distance(self.start, (x, y)) < 6.5
+            });
+            if blocked {
+                continue;
+            }
+            for &(x, y) in &cells {
+                let i = self.index(x, y);
+                self.terrain[i] = Terrain::Water;
+                self.features[i] = Feature::None;
+            }
+            for &(x, y) in &cells {
+                for (dx, dy) in NEIGHBOURS {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if self.inside(nx, ny) && self.terrain[self.index(nx, ny)] == Terrain::Grass && rng.chance(0.4) {
+                        let i = self.index(nx, ny);
+                        self.terrain[i] = Terrain::Sand;
+                        self.features[i] = Feature::None;
+                    }
+                }
+            }
+            return;
+        }
     }
 
     // ---------- ресурсы ----------

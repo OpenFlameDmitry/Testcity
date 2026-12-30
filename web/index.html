@@ -36,6 +36,40 @@
     <button id="info-close" type="button" aria-label="Закрыть">✕</button>
   </div>
 
+  <div id="bar">
+    <button id="btn-build" type="button">🔨 Строить</button>
+    <button id="btn-demolish" type="button">🧹 Снести</button>
+    <button id="btn-undo" type="button" hidden>↶ Отменить</button>
+  </div>
+
+  <div id="menu" class="chip" hidden>
+    <div id="tabs">
+      <button id="menu-close" type="button" aria-label="Закрыть">✕</button>
+    </div>
+    <div id="items"></div>
+  </div>
+
+  <div id="tool" class="chip" hidden>
+    <div id="tool-text">
+      <b id="tool-name"></b>
+      <span id="tool-hint"></span>
+    </div>
+    <button id="tool-rotate" type="button"></button>
+    <button id="tool-undo" type="button" aria-label="Отменить ход">↶</button>
+    <button id="tool-cancel" type="button">Готово</button>
+    <button id="tool-ok" type="button"></button>
+  </div>
+
+  <div id="confirm" hidden>
+    <div class="chip">
+      <p id="confirm-text"></p>
+      <div>
+        <button id="confirm-no" type="button">Отмена</button>
+        <button id="confirm-yes" type="button"></button>
+      </div>
+    </div>
+  </div>
+
   <div id="loading">Строим мир…</div>
 
   <div id="rotate">

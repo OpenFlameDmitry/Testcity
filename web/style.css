@@ -84,8 +84,191 @@ button:active {
 
 button[hidden],
 #info[hidden],
+#menu[hidden],
+#tool[hidden],
+#confirm[hidden],
 #loading[hidden] {
   display: none;
+}
+
+button:disabled {
+  opacity: 0.45;
+}
+
+#bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  gap: 10px;
+}
+
+#bar button {
+  min-width: 132px;
+  min-height: 52px;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+/* Пока открыта подсказка о клетке, нижние кнопки уезжают вправо, чтобы не перекрывать её. */
+body:has(#info:not([hidden])) #bar {
+  left: auto;
+  right: calc(10px + env(safe-area-inset-right));
+  transform: none;
+}
+
+body.building #actions,
+body.building #bar,
+body.building #info {
+  display: none;
+}
+
+#menu {
+  position: fixed;
+  left: calc(8px + env(safe-area-inset-left));
+  right: calc(8px + env(safe-area-inset-right));
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+
+#tabs {
+  display: flex;
+  gap: 8px;
+}
+
+#tabs button {
+  min-width: 0;
+  min-height: 42px;
+}
+
+#tabs button.on {
+  background: #ffd977;
+  box-shadow: 0 3px 0 #c99f3f;
+}
+
+#menu-close {
+  order: 10;
+  margin-left: auto;
+  width: 52px;
+}
+
+#items {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 5px;
+  overflow-x: auto;
+  touch-action: pan-x;
+  scrollbar-width: none;
+}
+
+#items .card {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px;
+  width: 92px;
+  min-width: 92px;
+  min-height: 104px;
+  padding: 4px 3px 6px;
+  font-size: 12px;
+  line-height: 1.1;
+  touch-action: pan-x;
+}
+
+.card img {
+  width: 68px;
+  height: 68px;
+  pointer-events: none;
+}
+
+.card img:not([src]) {
+  visibility: hidden;
+}
+
+#tool {
+  position: fixed;
+  left: 50%;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+  padding: 8px 9px 10px 14px;
+}
+
+#tool-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  width: 220px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+#tool-text b {
+  font-size: 16px;
+}
+
+#tool-hint.bad {
+  color: #b3362a;
+  font-weight: 600;
+}
+
+#tool button {
+  flex: 0 0 auto;
+  min-width: 48px;
+  min-height: 50px;
+  padding: 0 13px;
+  white-space: nowrap;
+}
+
+#tool-ok {
+  background: #a5da6e;
+  box-shadow: 0 3px 0 #6f9f42, 0 6px 14px rgba(40, 44, 70, 0.2);
+}
+
+#tool-ok.danger {
+  background: #ff9a80;
+  box-shadow: 0 3px 0 #c45b45, 0 6px 14px rgba(40, 44, 70, 0.2);
+}
+
+#confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(40, 44, 70, 0.35);
+}
+
+#confirm .chip {
+  max-width: 360px;
+  padding: 18px 20px 20px;
+  font-size: 17px;
+  text-align: center;
+}
+
+#confirm p {
+  margin: 0 0 16px;
+}
+
+#confirm .chip div {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
 }
 
 #info {
