@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { getModel } from '../models/registry.js';
 
-const LAYOUT = [
+export const LAYOUT = [
   ['tentRed', -1.6, -0.6, 0.65, 1.15],
   ['tentCream', 1.6, -0.45, -0.7, 1.05],
   ['flag', 0, -1.7, 0, 1.25],
@@ -20,6 +20,8 @@ export function buildCamp(start, material) {
     mesh.position.set(start.x + 0.5 + x, 0, start.y + 0.5 + z);
     mesh.rotation.y = turn;
     mesh.scale.setScalar(scale);
+    mesh.castShadow = name !== 'flame';
+    mesh.receiveShadow = name !== 'flame';
     group.add(mesh);
     if (name === 'flame') flame = mesh;
   }

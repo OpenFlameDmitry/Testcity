@@ -62,6 +62,11 @@ impl World {
         self.map.explored.clone()
     }
 
+    /// Уровни земли в углах клеток, (size+1)×(size+1).
+    pub fn heights(&self) -> Vec<u8> {
+        self.map.heights.clone()
+    }
+
     /// Ширина и высота постройки с учётом поворота.
     pub fn footprint(kind: u8, rot: u8) -> Vec<u32> {
         let (w, h) = city::size_of(kind, rot).unwrap_or((1, 1));
@@ -106,6 +111,11 @@ impl World {
 
     pub fn undo(&mut self) -> bool {
         self.city.undo(&mut self.map)
+    }
+
+    #[wasm_bindgen(js_name = joinUndo)]
+    pub fn join_undo(&mut self) {
+        self.city.join_undo()
     }
 
     #[wasm_bindgen(js_name = canUndo)]

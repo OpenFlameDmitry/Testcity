@@ -79,14 +79,64 @@ pub struct Map {
     pub variants: Vec<u8>,
     /// 0 — туман неизвестности, 255 — разведано.
     pub explored: Vec<u8>,
+    /// Уровень земли в углах клеток, (size+1)×(size+1). Соседние углы отличаются
+    /// не больше чем на уровень, поэтому любой склон проходим.
+    pub heights: Vec<u8>,
     pub start: (i32, i32),
 }
+
+/// Самый высокий уровень холмов (горы внутри хребта — на один выше).
+const TOP_LEVEL: u8 = 3;
+/// Вокруг стоянки — ровная низина (край рваный, плюс до трёх клеток):
+/// здесь начинается город, сюда должен влезть даже замок.
+const CAMP_PLAIN: f32 = 8.5;
+/// Поляна без деревьев вокруг стоянки (край рваный, плюс до трёх клеток):
+/// на деревьях строить нельзя, а первым домам нужно место.
+const MEADOW: f32 = 8.5;
 
 const NEIGHBOURS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 fn distance(a: (i32, i32), b: (i32, i32)) -> f32 {
     let (dx, dy) = ((a.0 - b.0) as f32, (a.1 - b.1) as f32);
     (dx * dx + dy * dy).sqrt()
+}
+
+/// Не даёт соседним (и по диагонали) значениям расходиться больше чем на единицу:
+/// высокие опускаются к низким.
+fn spread(values: &mut [u8], side: i32) {
+    loop {
+        let mut changed = false;
+        let mut relax = |x: i32, y: i32| {
+            let i = (y * side + x) as usize;
+            let mut limit = values[i];
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if (0..side).contains(&nx) && (0..side).contains(&ny) {
+                        limit = limit.min(values[(ny * side + nx) as usize].saturating_add(1));
+                    }
+                }
+            }
+            if limit < values[i] {
+                values[i] = limit;
+                changed = true;
+            }
+        };
+        // Два прохода навстречу друг другу расходятся по всей карте почти сразу.
+        for y in 0..side {
+            for x in 0..side {
+                relax(x, y);
+            }
+        }
+        for y in (0..side).rev() {
+            for x in (0..side).rev() {
+                relax(x, y);
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
 }
 
 fn quantile(values: &[f32], q: f32) -> f32 {
@@ -105,6 +155,7 @@ impl Map {
             features: vec![Feature::None; cells],
             variants: vec![0; cells],
             explored: vec![0; cells],
+            heights: vec![0; ((s.size + 1) * (s.size + 1)) as usize],
             start: (s.size / 2, s.size / 2),
         };
         let mut rng = Rng::new(s.seed as u64);
@@ -121,7 +172,16 @@ impl Map {
         for v in map.variants.iter_mut() {
             *v = (rng.next_u32() >> 24) as u8;
         }
+        map.make_room(s);
+        map.raise_hills(s);
         map
+    }
+
+    /// Ровная ли площадка w×h клеток: все её углы на одном уровне.
+    pub fn is_flat(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        let side = self.size + 1;
+        let first = self.heights[(y * side + x) as usize];
+        (y..=y + h).all(|cy| (x..=x + w).all(|cx| self.heights[(cy * side + cx) as usize] == first))
     }
 
     pub fn index(&self, x: i32, y: i32) -> usize {
@@ -289,6 +349,124 @@ impl Map {
         }
     }
 
+    // ---------- высоты ----------
+
+    /// Холмы и террасы. Свой шум и свой генератор: всё остальное на карте от них не зависит.
+    fn raise_hills(&mut self, s: &Scenario) {
+        let side = self.size + 1;
+        let corners: Vec<(i32, i32)> = (0..side).flat_map(|y| (0..side).map(move |x| (x, y))).collect();
+        let at = |x: i32, y: i32| (y * side + x) as usize;
+
+        let noise: Vec<f32> = corners
+            .iter()
+            .map(|&(x, y)| fbm(x as f32 / 22.0, y as f32 / 22.0, s.seed ^ 0x7e11, 2))
+            .collect();
+        let steps = [quantile(&noise, 0.50), quantile(&noise, 0.74), quantile(&noise, 0.90)];
+        let mut level: Vec<u8> = noise
+            .iter()
+            .map(|&v| steps.iter().filter(|&&step| v > step).count() as u8)
+            .collect();
+        self.add_home_hill(s, &mut level);
+
+        // Убираем зубцы: каждый угол берёт среднее по порядку значение соседей.
+        let raw = level.clone();
+        for &(x, y) in &corners {
+            let mut near = [0u8; 9];
+            for (n, slot) in near.iter_mut().enumerate() {
+                let (dx, dy) = (n as i32 % 3 - 1, n as i32 / 3 - 1);
+                *slot = raw[at((x + dx).clamp(0, self.size), (y + dy).clamp(0, self.size))];
+            }
+            near.sort_unstable();
+            level[at(x, y)] = near[4];
+        }
+
+        // Вода и берега — внизу, стоянка — на ровном.
+        let mut water = vec![u8::MAX; level.len()];
+        for (x, y) in self.cells() {
+            if self.terrain[self.index(x, y)] == Terrain::Water {
+                for (cx, cy) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
+                    water[at(cx, cy)] = 0;
+                }
+            }
+        }
+        spread(&mut water, side);
+        let (sx, sy) = (self.start.0 as f32 + 0.5, self.start.1 as f32 + 0.5);
+        let in_plain = |x: i32, y: i32| {
+            let edge = CAMP_PLAIN + fbm(x as f32 / 4.0, y as f32 / 4.0, s.seed ^ 0x6d65, 2) * 3.0;
+            // К северу низина короче: уступ за стоянкой виден с первого экрана.
+            let dz = y as f32 - sy;
+            (x as f32 - sx).hypot(if dz < 0.0 { dz * 1.2 } else { dz }) <= edge
+        };
+        for &(x, y) in &corners {
+            let i = at(x, y);
+            level[i] = level[i].min(water[i].saturating_sub(2));
+            if in_plain(x, y) {
+                level[i] = 0;
+            }
+        }
+        spread(&mut level, side);
+
+        // Жилы, руины и клады лежат на ровных площадках.
+        let special: Vec<(i32, i32)> = self
+            .cells()
+            .filter(|&(x, y)| {
+                matches!(self.features[self.index(x, y)], Feature::Gold | Feature::Ruins | Feature::Treasure)
+            })
+            .collect();
+        for _ in 0..3 {
+            for &(x, y) in &special {
+                let block: Vec<usize> = (y - 1..=y + 2)
+                    .flat_map(|cy| (x - 1..=x + 2).map(move |cx| (cx, cy)))
+                    .filter(|&(cx, cy)| (0..side).contains(&cx) && (0..side).contains(&cy))
+                    .map(|(cx, cy)| at(cx, cy))
+                    .collect();
+                let low = block.iter().map(|&i| level[i]).min().unwrap_or(0);
+                for i in block {
+                    level[i] = low;
+                }
+            }
+        }
+        spread(&mut level, side);
+
+        // Внутри горных хребтов земля выше.
+        let rocky = |x: i32, y: i32| self.inside(x, y) && self.terrain[self.index(x, y)] == Terrain::Mountain;
+        for &(x, y) in &corners {
+            if !in_plain(x, y) && rocky(x, y) && rocky(x - 1, y) && rocky(x, y - 1) && rocky(x - 1, y - 1) {
+                level[at(x, y)] = (level[at(x, y)] + 1).min(TOP_LEVEL + 1);
+            }
+        }
+        spread(&mut level, side);
+        self.heights = level;
+    }
+
+    /// Холм неподалёку от стоянки, чтобы рельеф был виден с первого экрана.
+    fn add_home_hill(&self, s: &Scenario, level: &mut [u8]) {
+        let mut rng = Rng::new(u64::from(s.seed) ^ 0x4111_5000);
+        for attempt in 0..60 {
+            // Сначала ищем место на севере, за стоянкой, и только потом где угодно.
+            let spread = if attempt < 30 { 1.8 } else { std::f32::consts::TAU };
+            let angle = -std::f32::consts::FRAC_PI_2 + (rng.f32() - 0.5) * spread;
+            let center = (
+                self.start.0 + (angle.cos() * 11.0).round() as i32,
+                self.start.1 + (angle.sin() * 11.0).round() as i32,
+            );
+            if self.ring(center, 0.0, 6.0).any(|(x, y)| self.terrain[self.index(x, y)] == Terrain::Water) {
+                continue;
+            }
+            for y in center.1 - 5..=center.1 + 5 {
+                for x in center.0 - 5..=center.0 + 5 {
+                    let d = distance(center, (x, y));
+                    let lift = if d <= 3.0 { 2 } else { u8::from(d <= 5.0) };
+                    if self.inside(x, y) {
+                        let i = (y * (self.size + 1) + x) as usize;
+                        level[i] = level[i].max(lift);
+                    }
+                }
+            }
+            return;
+        }
+    }
+
     // ---------- стоянка ----------
 
     fn place_start(&mut self, rng: &mut Rng) {
@@ -393,6 +571,19 @@ impl Map {
 
     /// Гарантирует, что рядом со стоянкой есть хотя бы `need` клеток ресурса.
     fn ensure_near(&mut self, kind: Feature, need: usize, from: f32, to: f32, rng: &mut Rng) {
+        self.top_up(kind, need, from, to, rng, |_, _, _| true);
+    }
+
+    /// То же, но новые клетки берутся только там, где разрешает `fits`.
+    fn top_up(
+        &mut self,
+        kind: Feature,
+        need: usize,
+        from: f32,
+        to: f32,
+        rng: &mut Rng,
+        fits: fn(&Map, i32, i32) -> bool,
+    ) {
         let have = self
             .ring(self.start, from, to)
             .filter(|&(x, y)| self.features[self.index(x, y)] == kind)
@@ -402,7 +593,7 @@ impl Map {
         }
         let mut free: Vec<usize> = self
             .ring(self.start, from, to)
-            .filter(|&(x, y)| self.can_hold_resource(x, y))
+            .filter(|&(x, y)| self.can_hold_resource(x, y) && fits(self, x, y))
             .filter(|&(x, y)| !kind.is_tree() || !self.features[self.index(x, y)].is_tree())
             .map(|(x, y)| self.index(x, y))
             .collect();
@@ -413,6 +604,24 @@ impl Map {
             let pick = rng.range(0, free.len() as i32) as usize;
             let i = free.swap_remove(pick);
             self.features[i] = kind;
+        }
+    }
+
+    /// Есть ли такой объект на этой или соседней клетке.
+    fn near_feature(&self, x: i32, y: i32, f: Feature) -> bool {
+        (-1..=1).any(|dy| {
+            (-1..=1).any(|dx| self.inside(x + dx, y + dy) && self.features[self.index(x + dx, y + dy)] == f)
+        })
+    }
+
+    /// Вокруг жил — прогалина, чтобы шахту было куда поставить.
+    fn clear_around_gold(&mut self) {
+        let crowded: Vec<(i32, i32)> = self.cells().filter(|&(x, y)| self.near_feature(x, y, Feature::Gold)).collect();
+        for (x, y) in crowded {
+            let i = self.index(x, y);
+            if self.features[i].is_tree() || matches!(self.features[i], Feature::Rock | Feature::Berries) {
+                self.features[i] = Feature::None;
+            }
         }
     }
 
@@ -490,6 +699,80 @@ impl Map {
                 .filter(|&(x, y)| self.features[self.index(x, y)] == Feature::Pine)
                 .count();
             self.ensure_near(Feature::Pine, pines + 60 - trees, 7.0, 14.0, rng);
+        }
+    }
+
+    // ---------- место для стройки ----------
+
+    /// На деревьях и камнях не строят, поэтому у стоянки и у жил нужно место.
+    /// Это правки поверх готовой карты со своим генератором: всё остальное
+    /// остаётся как было, и старый город открывается на знакомых местах.
+    fn make_room(&mut self, s: &Scenario) {
+        let mut rng = Rng::new(u64::from(s.seed) ^ 0x6d65_6164_6f77);
+        self.clear_meadow(s, &mut rng);
+        self.clear_around_gold();
+
+        let away_from_gold: fn(&Map, i32, i32) -> bool = |m, x, y| !m.near_feature(x, y, Feature::Gold);
+        self.top_up(Feature::Rock, 8, 6.0, 12.0, &mut rng, away_from_gold);
+        self.top_up(Feature::Berries, 6, 6.0, 12.0, &mut rng, away_from_gold);
+        // Лес для лесорубов — за краем поляны.
+        let (from, to) = (MEADOW + 1.5, 14.0);
+        let trees = self
+            .ring(self.start, from, to)
+            .filter(|&(x, y)| self.features[self.index(x, y)].is_tree())
+            .count();
+        if trees < 55 {
+            let pines = self
+                .ring(self.start, from, to)
+                .filter(|&(x, y)| self.features[self.index(x, y)] == Feature::Pine)
+                .count();
+            self.top_up(Feature::Pine, pines + 55 - trees, from, to, &mut rng, away_from_gold);
+        }
+        self.ensure_fishing_spot();
+    }
+
+    /// Поляна без деревьев вокруг стоянки: на месте леса остаются трава и цветы.
+    fn clear_meadow(&mut self, s: &Scenario, rng: &mut Rng) {
+        let meadow: Vec<(i32, i32)> = self.ring(self.start, 5.5, MEADOW + 3.0).collect();
+        for (x, y) in meadow {
+            let edge = MEADOW + fbm(x as f32 / 4.0, y as f32 / 4.0, s.seed ^ 0x6d65, 2) * 3.0;
+            let i = self.index(x, y);
+            if distance(self.start, (x, y)) <= edge && self.features[i].is_tree() {
+                self.features[i] = if rng.chance(0.07) {
+                    Feature::Tuft
+                } else if rng.chance(0.05) {
+                    Feature::Flowers
+                } else {
+                    Feature::None
+                };
+            }
+        }
+    }
+
+    /// Хотя бы одно свободное место у воды недалеко от стоянки: берега часто заросли,
+    /// а на деревьях строить нельзя.
+    fn ensure_fishing_spot(&mut self) {
+        let block = |x: i32, y: i32| [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+        let mut shores: Vec<(i32, i32)> = self
+            .ring(self.start, 6.0, 11.0)
+            .filter(|&(x, y)| {
+                block(x, y).iter().all(|&(px, py)| {
+                    self.inside(px, py) && self.can_hold_resource(px, py)
+                }) && (y - 1..=y + 2).any(|py| {
+                    (x - 1..=x + 2).any(|px| self.inside(px, py) && self.terrain[self.index(px, py)] == Terrain::Water)
+                })
+            })
+            .collect();
+        let free = |m: &Map, (x, y): (i32, i32)| block(x, y).iter().all(|&(px, py)| m.features[m.index(px, py)].is_decor());
+        if shores.iter().any(|&at| free(self, at)) {
+            return;
+        }
+        shores.sort_by(|&a, &b| distance(self.start, a).total_cmp(&distance(self.start, b)));
+        if let Some(&(x, y)) = shores.first() {
+            for (px, py) in block(x, y) {
+                let i = self.index(px, py);
+                self.features[i] = Feature::None;
+            }
         }
     }
 
@@ -604,7 +887,32 @@ mod tests {
         assert_eq!(a.features, b.features);
         assert_eq!(a.variants, b.variants);
         assert_eq!(a.explored, b.explored);
+        assert_eq!(a.heights, b.heights);
         assert_ne!(a.features, c.features);
+    }
+
+    #[test]
+    fn hills_are_gentle_and_the_camp_is_flat() {
+        for n in 0..300u32 {
+            let seed = n.wrapping_mul(2_654_435_761) ^ n;
+            let map = Map::generate(&Scenario::sandbox(seed));
+            let side = map.size + 1;
+            let h = |x: i32, y: i32| i32::from(map.heights[(y * side + x) as usize]);
+            for y in 0..map.size {
+                for x in 0..map.size {
+                    let square = [h(x, y), h(x + 1, y), h(x, y + 1), h(x + 1, y + 1)];
+                    let rise = square.iter().max().unwrap() - square.iter().min().unwrap();
+                    assert!(rise <= 1, "seed {seed}: обрыв в клетке {x},{y}");
+                    if map.terrain[map.index(x, y)] == Terrain::Water {
+                        assert_eq!(square, [0; 4], "seed {seed}: вода не на уровне");
+                    }
+                }
+            }
+            let (sx, sy) = map.start;
+            assert!(map.is_flat(sx - 4, sy - 4, 9, 9), "seed {seed}: стоянка не на ровном");
+            let hills = map.ring(map.start, 7.0, 17.0).filter(|&(x, y)| h(x, y) > 0).count();
+            assert!(hills >= 20, "seed {seed}: рядом нет холмов ({hills})");
+        }
     }
 
     #[test]

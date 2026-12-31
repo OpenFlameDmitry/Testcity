@@ -112,3 +112,29 @@ export function prism(width, height, length) {
 }
 
 export const combine = (parts) => mergeGeometries(parts);
+
+/**
+ * Запечённое затенение: низ стен и всё, что смотрит вниз, чуть темнее.
+ * Крыши и дворики, смотрящие вверх, остаются как есть.
+ */
+export function groundShade(geometry, reach = 0.55, depth = 0.3) {
+  const p = geometry.attributes.position;
+  const c = geometry.attributes.color;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const d = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i);
+    b.fromBufferAttribute(p, i + 1).sub(a);
+    d.fromBufferAttribute(p, i + 2).sub(a);
+    const up = b.cross(d).normalize().y;
+    if (up > 0.6) continue;
+    for (let k = i; k < i + 3; k++) {
+      const h = Math.min(1, Math.max(0, p.getY(k) / reach));
+      let light = 1 - depth * (1 - h * h * (3 - 2 * h));
+      if (up < -0.5) light *= 0.78;
+      c.setXYZ(k, c.getX(k) * light, c.getY(k) * light, c.getZ(k) * light);
+    }
+  }
+  return geometry;
+}

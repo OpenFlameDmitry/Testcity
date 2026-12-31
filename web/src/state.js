@@ -40,6 +40,7 @@ export function createMap(seed) {
     terrain: world.terrain(),
     variants: world.variants(),
     explored: world.explored(),
+    heights: world.heights(),
   };
   syncMap(map);
   return map;

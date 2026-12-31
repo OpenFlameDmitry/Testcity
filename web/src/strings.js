@@ -58,7 +58,7 @@ export const REASONS = {
   [VERDICT.WATER]: 'Здесь вода.',
   [VERDICT.MOUNTAIN]: 'Здесь горы.',
   [VERDICT.OCCUPIED]: 'Место занято.',
-  [VERDICT.RESOURCE]: 'Камни, ягоды и золото пригодятся рабочим.',
+  [VERDICT.RESOURCE]: 'Камни, ягоды и золото пригодятся рабочим: здесь не строят.',
   [VERDICT.SECRET]: 'Руины и клады ждут разведчиков.',
   [VERDICT.CAMP]: 'Здесь стоянка переселенцев.',
   [VERDICT.NEED_GOLD]: 'Нужна золотая жила под шахтой.',
@@ -67,13 +67,15 @@ export const REASONS = {
   [VERDICT.NEED_WATER]: 'Нужна вода рядом.',
   [VERDICT.NEED_GRASS]: 'Ферме нужна трава, не песок.',
   [VERDICT.NOTHING]: 'Тут нечего убирать.',
+  [VERDICT.FOREST]: 'Здесь лес. Сначала убери деревья кнопкой «Снести».',
+  [VERDICT.SLOPE]: 'Здесь склон. Нужна ровная площадка.',
 };
 
 const BY_FEATURE = {
-  [FEATURE.PINE]: ['Ельник', 'Лес: даст дерево.'],
-  [FEATURE.OAK]: ['Дубрава', 'Лес: даст дерево.'],
-  [FEATURE.BIRCH]: ['Березняк', 'Лес: даст дерево.'],
-  [FEATURE.ROCK]: ['Камни', 'Даст камень.'],
+  [FEATURE.PINE]: ['Ельник', 'Лес: даст дерево. Строить можно после вырубки.'],
+  [FEATURE.OAK]: ['Дубрава', 'Лес: даст дерево. Строить можно после вырубки.'],
+  [FEATURE.BIRCH]: ['Березняк', 'Лес: даст дерево. Строить можно после вырубки.'],
+  [FEATURE.ROCK]: ['Камни', 'Даст камень. Строить здесь нельзя.'],
   [FEATURE.GOLD]: ['Золотая жила', 'Даст золото. Здесь можно поставить шахту.'],
   [FEATURE.BERRIES]: ['Ягодные кусты', 'Даст еду.'],
   [FEATURE.RUINS]: ['Древние руины', 'Их смогут изучить разведчики.'],
@@ -88,6 +90,14 @@ const BY_TERRAIN = {
   [TERRAIN.MOUNTAIN]: ['Горы', 'Здесь строить нельзя.'],
 };
 
+const SLOPE_TEXT = ['Склон', 'Дом здесь не поставить, а дорога и стена пройдут.'];
+
+function isSloped(map, x, y) {
+  const side = map.size + 1;
+  const at = (cx, cy) => map.heights[cy * side + cx];
+  return at(x + 1, y) !== at(x, y) || at(x, y + 1) !== at(x, y) || at(x + 1, y + 1) !== at(x, y);
+}
+
 export function describeTile(map, x, y, revealAll) {
   const i = y * map.size + x;
   if (!map.explored[i] && !revealAll) {
@@ -98,5 +108,8 @@ export function describeTile(map, x, y, revealAll) {
   if (map.roads[i]) {
     return map.terrain[i] === TERRAIN.WATER ? ['Мост', 'По нему переходят воду.'] : INFO[KIND.ROAD];
   }
-  return BY_FEATURE[map.features[i]] ?? BY_TERRAIN[map.terrain[i]];
+  const known = BY_FEATURE[map.features[i]];
+  if (known) return known;
+  const land = map.terrain[i] === TERRAIN.GRASS || map.terrain[i] === TERRAIN.SAND;
+  return land && isSloped(map, x, y) ? SLOPE_TEXT : BY_TERRAIN[map.terrain[i]];
 }

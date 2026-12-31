@@ -1,7 +1,7 @@
 // Куски дорог, мостов, стен и заборов. Каждый занимает одну клетку и тянется
 // в стороны соседей: биты маски — восток, запад, юг (+z), север (−z).
 
-import { box, cyl, gem, part, combine } from './geometry.js';
+import { box, cyl, gem, part, combine, groundShade } from './geometry.js';
 
 export const EAST = 1;
 export const WEST = 2;
@@ -132,6 +132,7 @@ export function piece(type, mask = 0, variant = 0) {
   let geometry = cache.get(key);
   if (!geometry) {
     geometry = BUILDERS[type](mask, variant);
+    if (type === 'wall' || type === 'fence') groundShade(geometry);
     geometry.userData.shared = true;
     cache.set(key, geometry);
   }

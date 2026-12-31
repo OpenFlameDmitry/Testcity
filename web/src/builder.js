@@ -1,7 +1,7 @@
 // Инструменты игрока: поставить здание, протянуть линию, украсить, снести.
 
 import { World } from '../pkg/testcity_core.js';
-import { KIND, VERDICT, TERRAIN, isLine, isStamp, isBuilding } from './codes.js';
+import { KIND, VERDICT, TERRAIN, isLine, isStamp, isBuilding, isTree } from './codes.js';
 import { INFO, REASONS } from './strings.js';
 import { syncMap, saveCity, objectAt } from './state.js';
 
@@ -100,7 +100,7 @@ export function createBuilder(view, ui) {
       panel.action = 'Снести';
       panel.danger = true;
     } else {
-      panel.hint ||= 'Тапни, что убрать.';
+      panel.hint ||= 'Тапни, что убрать, или проведи пальцем по лесу.';
     }
     ui.showTool(panel);
   }
@@ -110,6 +110,44 @@ export function createBuilder(view, ui) {
     view.ghost.hide();
     view.select(null);
     ui.hideTool();
+  }
+
+  /**
+   * Снос одним движением: веди пальцем по лесу, дорогам, стенам и украшениям.
+   * Здания так не сносятся, а весь след отменяется одной кнопкой.
+   */
+  function stroke(start) {
+    const removable = (x, y) => {
+      const object = objectAt(map, x, y);
+      if (object) return !isBuilding(object.kind);
+      const i = y * map.size + x;
+      return !!map.roads[i] || isTree(map.features[i]);
+    };
+    // Палец лёг не на то, что убирают, — значит, двигают карту.
+    if (!removable(start.x, start.y)) return null;
+    let last = null;
+    let done = 0;
+    const remove = (x, y) => {
+      if (!removable(x, y) || map.world.demolish(x, y) !== VERDICT.OK) return;
+      if (done++) map.world.joinUndo();
+      commit();
+    };
+    return (px, py) => {
+      const tile = view.tileAt(px, py);
+      if (!tile || tool?.type !== 'demolish') return;
+      if (!last) remove(start.x, start.y);
+      const from = last ?? start;
+      // Быстрый палец не должен перепрыгивать клетки.
+      const steps = Math.max(Math.abs(tile.x - from.x), Math.abs(tile.y - from.y));
+      for (let n = 1; n <= steps; n++) {
+        remove(Math.round(from.x + ((tile.x - from.x) * n) / steps), Math.round(from.y + ((tile.y - from.y) * n) / steps));
+      }
+      last = tile;
+      tool.note = null;
+      tool.target = null;
+      view.select(null);
+      show();
+    };
   }
 
   return {
@@ -247,6 +285,7 @@ export function createBuilder(view, ui) {
       if (!tool) return null;
       const at = view.tileAt(screenX, screenY);
       if (!at) return null;
+      if (tool.type === 'demolish') return stroke(at);
       if (tool.type === 'place' && tool.anchor) {
         const [x, y] = tool.anchor;
         const [w, h] = sizeOf(tool.kind, tool.rot);

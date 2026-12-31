@@ -18,9 +18,11 @@ const SIMPLE = {
 };
 const TREES = { [FEATURE.PINE]: 'pine', [FEATURE.OAK]: 'oak', [FEATURE.BIRCH]: 'birch' };
 const FLOWERS = ['flowersWhite', 'flowersYellow', 'flowersPink'];
+// Мелочь тени не отбрасывает: их всё равно не разглядеть.
+const NO_SHADOW = new Set([...FLOWERS, 'tuft', 'reeds']);
 
 /** Для каждой горной клетки — сколько шагов до края хребта. */
-function mountainDepth(map) {
+export function mountainDepth(map) {
   const { size, terrain } = map;
   const depth = new Uint8Array(size * size);
   let queue = [];
@@ -57,7 +59,7 @@ function mountain(depth, x, z) {
 }
 
 /** Что и где стоит в клетке: вызывает put(имя, x, z, поворот, размер). */
-function tileObjects(map, depth, x, z, put) {
+export function tileObjects(map, depth, x, z, put) {
   const i = z * map.size + x;
   const feature = map.features[i];
   const turn = (salt) => hash(x, z, salt) * Math.PI * 2;
@@ -88,13 +90,19 @@ function tileObjects(map, depth, x, z, put) {
   }
 }
 
-export function createScatter(map, material) {
+export function createScatter(map, material, relief) {
   const group = new THREE.Group();
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
   const depth = mountainDepth(map);
   const across = Math.ceil(map.size / CHUNK);
   const chunks = [];
+
+  /** На какой высоте стоит объект: горы и деревья чуть вкопаны, чтобы не висеть над склоном. */
+  function ground(name, x, z) {
+    if (name.startsWith('mountain')) return relief.range(Math.floor(x), Math.floor(z)).low - 0.1;
+    return relief.at(x, z) - (name === 'pine' || name === 'oak' || name === 'birch' ? 0.04 : 0);
+  }
 
   function build(x0, z0) {
     const chunk = new THREE.Group();
@@ -114,7 +122,7 @@ export function createScatter(map, material) {
     for (const [name, items] of lists) {
       const mesh = new THREE.InstancedMesh(getModel(name), material, items.length);
       items.forEach(([x, z, turn, scale], n) => {
-        dummy.position.set(x, 0, z);
+        dummy.position.set(x, ground(name, x, z), z);
         dummy.rotation.set(0, turn, 0);
         const tall = name.startsWith('mountain') ? 1 + hash(Math.floor(x * 10), Math.floor(z * 10), 61) * 0.3 : 1;
         dummy.scale.set(scale, scale * tall, scale);
@@ -126,6 +134,8 @@ export function createScatter(map, material) {
         mesh.setColorAt(n, tint.setRGB(light, light, light));
       });
       mesh.computeBoundingSphere();
+      mesh.castShadow = !NO_SHADOW.has(name);
+      mesh.receiveShadow = true;
       chunk.add(mesh);
     }
     return chunk;

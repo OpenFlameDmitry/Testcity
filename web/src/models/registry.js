@@ -8,14 +8,18 @@ import { PLACES } from './places.js';
 import { BUILDINGS } from './buildings.js';
 import { DECOR } from './decor.js';
 import { KIND, hash } from '../codes.js';
+import { groundShade } from './geometry.js';
 
 const builders = { ...NATURE, ...PLACES, ...BUILDINGS, ...DECOR, banner: PLACES.flag };
 const cache = new Map();
+// Огонь светится сам, крылья мельницы крутятся, а мелочь слишком мала для затенения.
+const NO_SHADE = new Set(['flame', 'blades', 'flowersWhite', 'flowersYellow', 'flowersPink', 'tuft', 'reeds']);
 
 export function getModel(name) {
   let geometry = cache.get(name);
   if (!geometry) {
     geometry = builders[name]();
+    if (!NO_SHADE.has(name)) groundShade(geometry);
     geometry.userData.shared = true;
     cache.set(name, geometry);
   }

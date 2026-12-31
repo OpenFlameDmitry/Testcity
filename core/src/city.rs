@@ -60,6 +60,8 @@ pub enum Verdict {
     NeedWater = 12,
     NeedGrass = 13,
     Nothing = 14,
+    Forest = 15,
+    Slope = 16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,9 +98,21 @@ pub fn in_camp(map: &Map, x: i32, y: i32) -> bool {
     (sx - 2..=sx + 2).contains(&x) && (sy - 2..=sy + 1).contains(&y)
 }
 
-/// Деревья и мелочь, которые стройка убирает сама.
+/// Нужна ли постройке ровная площадка. Деревья растут и на склоне,
+/// а ворота и башни встают в стену, где бы она ни шла.
+fn needs_level(k: u8) -> bool {
+    !is_line(k) && !matches!(k, GATE | TOWER | OAK | PINE | BIRCH)
+}
+
+/// Деревья и мелочь, которые можно убрать: деревья — только кнопкой «Снести»,
+/// мелочь стройка убирает сама.
 fn clearable(f: Feature) -> bool {
     f != Feature::None && (f.is_tree() || f.is_decor())
+}
+
+/// Что убирается с клеток старого города при загрузке (золото под шахтой остаётся).
+fn removable(f: Feature) -> bool {
+    clearable(f) || matches!(f, Feature::Rock | Feature::Berries)
 }
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> impl Iterator<Item = (i32, i32)> {
@@ -201,6 +215,7 @@ impl City {
             Feature::Rock | Feature::Berries | Feature::Gold => Verdict::Resource,
             Feature::Ruins | Feature::Treasure => Verdict::Secret,
             Feature::Camp => Verdict::Camp,
+            f if f.is_tree() => Verdict::Forest,
             _ => Verdict::Ok,
         }
     }
@@ -233,6 +248,10 @@ impl City {
             if self.road[i] && k != GATE {
                 return Verdict::Occupied;
             }
+        }
+
+        if needs_level(k) && !map.is_flat(x, y, w, h) {
+            return Verdict::Slope;
         }
 
         let near = |r: i32, test: &dyn Fn(usize) -> bool| {
@@ -494,6 +513,24 @@ impl City {
         Verdict::Ok
     }
 
+    /// Склеивает два последних действия, чтобы они отменялись разом
+    /// (когда деревья сносят одним движением пальца).
+    pub fn join_undo(&mut self) {
+        if self.history.len() < 2 {
+            return;
+        }
+        let Some(last) = self.history.pop() else {
+            return;
+        };
+        if let Some(before) = self.history.last_mut() {
+            before.added.extend(last.added);
+            before.removed.extend(last.removed);
+            before.roads_added.extend(last.roads_added);
+            before.roads_removed.extend(last.roads_removed);
+            before.cleared.extend(last.cleared);
+        }
+    }
+
     pub fn undo(&mut self, map: &mut Map) -> bool {
         let Some(change) = self.history.pop() else {
             return false;
@@ -569,7 +606,7 @@ impl City {
 
         *self = City::new(map);
         for i in cleared {
-            if clearable(map.features[i]) {
+            if removable(map.features[i]) {
                 map.features[i] = Feature::None;
             }
             self.cleared[i] = true;
@@ -584,6 +621,13 @@ impl City {
             };
             if rect(o.x, o.y, w, h).all(|(x, y)| map.inside(x, y) && self.grid[map.index(x, y)] == 0) {
                 self.add(map, o, &mut unused);
+            }
+        }
+        // Карта могла измениться с тех пор: под старыми постройками и дорогами ничего не растёт.
+        for i in 0..cells {
+            if (self.grid[i] != 0 || self.road[i]) && removable(map.features[i]) {
+                map.features[i] = Feature::None;
+                self.cleared[i] = true;
             }
         }
         true
@@ -611,6 +655,7 @@ mod tests {
         map.terrain.fill(Terrain::Grass);
         map.features.fill(Feature::None);
         map.explored.fill(255);
+        map.heights.fill(0);
         map.start = (100, 100);
         (map, city)
     }
@@ -629,17 +674,59 @@ mod tests {
     }
 
     #[test]
-    fn building_clears_trees_and_undo_brings_them_back() {
+    fn forest_blocks_building_until_it_is_cleared() {
         let (mut map, mut city) = flat();
-        let i = map.index(11, 11);
-        map.features[i] = Feature::Oak;
+        let tree = map.index(11, 11);
+        let flower = map.index(10, 10);
+        map.features[tree] = Feature::Oak;
+        map.features[flower] = Feature::Flowers;
+        assert_eq!(city.check(&map, HOUSE, 10, 10, 0), Verdict::Forest);
+        assert_eq!(city.place(&mut map, BENCH, 11, 11, 0), Verdict::Forest);
+        assert!(city.line_path(&map, ROAD, (11, 11), (15, 11)).is_empty());
+
+        assert_eq!(city.demolish(&mut map, 11, 11), Verdict::Ok);
         assert_eq!(city.place(&mut map, HOUSE, 10, 10, 0), Verdict::Ok);
-        assert_eq!(map.features[i], Feature::None);
+        // Цветы стройка убирает сама.
+        assert_eq!(map.features[flower], Feature::None);
         assert_eq!(city.check(&map, HOUSE, 11, 11, 0), Verdict::Occupied);
         assert!(city.undo(&mut map));
-        assert_eq!(map.features[i], Feature::Oak);
+        assert_eq!(map.features[flower], Feature::Flowers);
+        assert!(city.undo(&mut map));
+        assert_eq!(map.features[tree], Feature::Oak);
         assert_eq!(city.objects().count(), 0);
         assert!(!city.undo(&mut map));
+    }
+
+    #[test]
+    fn felling_in_one_stroke_undoes_at_once() {
+        let (mut map, mut city) = flat();
+        for x in 10..14 {
+            let i = map.index(x, 10);
+            map.features[i] = Feature::Pine;
+        }
+        for x in 10..14 {
+            assert_eq!(city.demolish(&mut map, x, 10), Verdict::Ok);
+            if x > 10 {
+                city.join_undo();
+            }
+        }
+        assert!(city.undo(&mut map));
+        assert!((10..14).all(|x| map.features[map.index(x, 10)] == Feature::Pine));
+        assert!(!city.can_undo());
+    }
+
+    #[test]
+    fn houses_need_level_ground() {
+        let (mut map, mut city) = flat();
+        let side = map.size + 1;
+        map.heights[(11 * side + 11) as usize] = 1;
+        assert_eq!(city.check(&map, HOUSE, 10, 10, 0), Verdict::Slope);
+        assert_eq!(city.check(&map, BENCH, 11, 11, 0), Verdict::Slope);
+        assert_eq!(city.check(&map, OAK, 11, 11, 0), Verdict::Ok);
+        assert_eq!(city.check(&map, HOUSE, 12, 12, 0), Verdict::Ok);
+        // Дороги и стены идут по склонам.
+        assert_eq!(city.place_line(&mut map, ROAD, (8, 11), (15, 11)), 8);
+        assert!(!city.line_path(&map, WALL, (8, 10), (15, 10)).is_empty());
     }
 
     #[test]

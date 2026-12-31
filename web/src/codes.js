@@ -70,6 +70,8 @@ export const VERDICT = Object.freeze({
   NEED_WATER: 12,
   NEED_GRASS: 13,
   NOTHING: 14,
+  FOREST: 15,
+  SLOPE: 16,
 });
 
 export const isLine = (kind) => kind === KIND.ROAD || kind === KIND.WALL || kind === KIND.FENCE;

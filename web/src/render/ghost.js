@@ -5,8 +5,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { KIND, TERRAIN } from '../codes.js';
 import { getModel, modelName } from '../models/registry.js';
 import { piece } from '../models/pieces.js';
-import { maskAt, links, turnOf } from './city.js';
+import { maskAt, links, turnOf, baseHeight } from './city.js';
 import { createMarker } from './marker.js';
+import { GRID } from './relief.js';
 
 const GOOD = new THREE.Color(0x6fe063);
 const BAD = new THREE.Color(0xff5c48);
@@ -17,13 +18,18 @@ export function createGhost() {
   const group = new THREE.Group();
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, transparent: true, opacity: 0.72 });
 
-  const tiles = new THREE.InstancedMesh(
-    new THREE.PlaneGeometry(0.94, 0.94).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.42, depthTest: false, depthWrite: false }),
-    MAX_TILES,
+  // Цветные клетки под заготовкой лежат по земле, поэтому строятся заново на каждый показ.
+  const tiles = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.42,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
   );
-  for (let i = 0; i < MAX_TILES; i++) tiles.setColorAt(i, GOOD);
-  tiles.count = 0;
   tiles.renderOrder = 8;
   tiles.frustumCulled = false;
 
@@ -37,21 +43,34 @@ export function createGhost() {
   group.add(tiles, model, blades, frame);
   group.visible = false;
   let lift = 0;
-
-  const dummy = new THREE.Object3D();
+  let base = 0;
+  let relief = null;
 
   function paint(cells) {
-    const count = Math.min(cells.length, MAX_TILES);
-    for (let i = 0; i < count; i++) {
-      const [x, y, color] = cells[i];
-      dummy.position.set(x + 0.5, 0.06, y + 0.5);
-      dummy.updateMatrix();
-      tiles.setMatrixAt(i, dummy.matrix);
-      tiles.setColorAt(i, color);
+    const positions = [];
+    const colors = [];
+    for (const [x, y, color] of cells.slice(0, MAX_TILES)) {
+      const parts = relief.isFlat(x, y) ? 1 : GRID;
+      // Чуть меньше клетки, чтобы соседние не слипались.
+      const point = (i, j) => {
+        const px = x + 0.03 + (i / parts) * 0.94;
+        const pz = y + 0.03 + (j / parts) * 0.94;
+        return [px, relief.at(px, pz) + 0.07, pz];
+      };
+      for (let j = 0; j < parts; j++) {
+        for (let i = 0; i < parts; i++) {
+          const corners = [point(i, j), point(i, j + 1), point(i + 1, j + 1), point(i + 1, j)];
+          for (const n of [0, 1, 2, 0, 2, 3]) {
+            positions.push(...corners[n]);
+            colors.push(color.r, color.g, color.b);
+          }
+        }
+      }
     }
-    tiles.count = count;
-    tiles.instanceMatrix.needsUpdate = true;
-    tiles.instanceColor.needsUpdate = true;
+    tiles.geometry.dispose();
+    tiles.geometry = new THREE.BufferGeometry();
+    tiles.geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    tiles.geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   }
 
   function use(geometry) {
@@ -63,23 +82,28 @@ export function createGhost() {
   return {
     group,
 
+    /** Высоты новой карты. */
+    setRelief(next) {
+      relief = next;
+    },
+
     /** Постройка с основанием w×h в клетке (x, y). */
     object(map, kind, x, y, w, h, rot, ok) {
       group.visible = true;
       material.color.set(ok ? 0xffffff : 0xff9c8c);
       use(getModel(modelName(kind, x, y)));
       const turn = turnOf(map, { kind, x, y, rot });
-      model.position.set(x + w / 2, 0, y + h / 2);
+      base = baseHeight(relief, { kind, x, y, w, h });
+      model.position.set(x + w / 2, base, y + h / 2);
       model.rotation.y = turn;
       blades.visible = kind === KIND.WINDMILL;
-      blades.position.set(x + w / 2 + Math.sin(turn) * 0.7, 1.7, y + h / 2 + Math.cos(turn) * 0.7);
+      blades.position.set(x + w / 2 + Math.sin(turn) * 0.7, base + 1.7, y + h / 2 + Math.cos(turn) * 0.7);
       blades.rotation.set(0, turn, 0.5);
       const cells = [];
       for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) cells.push([x + dx, y + dy, ok ? GOOD : BAD]);
       paint(cells);
       frame.visible = true;
-      frame.userData.fit(w + 0.24, h + 0.24, ok ? GOOD : BAD);
-      frame.position.set(x + w / 2, 0.1, y + h / 2);
+      frame.userData.fit(relief, x - 0.12, y - 0.12, w + 0.24, h + 0.24, ok ? GOOD : BAD);
       lift = 1;
     },
 
@@ -98,7 +122,7 @@ export function createGhost() {
         let type = 'wall';
         if (kind === KIND.ROAD) type = map.terrain[i] === TERRAIN.WATER ? 'bridge' : 'road';
         else if (kind === KIND.FENCE) type = 'fence';
-        parts.push(piece(type, maskAt(x, y, has)).clone().translate(x + 0.5, 0.01, y + 0.5));
+        parts.push(relief.drape(piece(type, maskAt(x, y, has)), x, y, 0.01));
       }
       use(mergeGeometries(parts));
       model.position.set(0, 0, 0);
@@ -122,8 +146,8 @@ export function createGhost() {
     update(time) {
       if (!group.visible || !lift) return;
       const up = 0.16 + Math.sin(time * 4) * 0.06;
-      model.position.y = up;
-      blades.position.y = 1.7 + up;
+      model.position.y = base + up;
+      blades.position.y = base + 1.7 + up;
     },
 
     hide() {

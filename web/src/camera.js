@@ -14,10 +14,12 @@ const TAP_TIME = 500;
 const clamp = THREE.MathUtils.clamp;
 
 export class CameraRig {
-  constructor(camera, element, { onTap, onGrab }) {
+  constructor(camera, element, { onTap, onGrab, heightAt }) {
     this.camera = camera;
     this.element = element;
     this.onTap = onTap;
+    // Высота земли под пальцем: тянем карту именно за эту точку.
+    this.heightAt = heightAt;
     // Можно «взять» заготовку пальцем: тогда двигается она, а не карта.
     this.onGrab = onGrab;
     this.size = 128;
@@ -43,12 +45,22 @@ export class CameraRig {
     this.camera.updateMatrixWorld();
   }
 
-  /** Точка земли под точкой экрана. */
-  groundAt(x, y) {
+  /** Луч из камеры через точку экрана. */
+  rayAt(x, y) {
     const rect = this.element.getBoundingClientRect();
     const ndc = new THREE.Vector2(((x - rect.left) / rect.width) * 2 - 1, 1 - ((y - rect.top) / rect.height) * 2);
     this.raycaster.setFromCamera(ndc, this.camera);
-    return this.raycaster.ray.intersectPlane(this.ground, new THREE.Vector3());
+    return this.raycaster.ray;
+  }
+
+  /** Точка под пальцем на уровне той земли, за которую взялись. */
+  groundAt(x, y) {
+    return this.rayAt(x, y).intersectPlane(this.ground, new THREE.Vector3());
+  }
+
+  /** Поднимает «плоскость перетаскивания» на высоту земли под точкой экрана. */
+  grip(x, y) {
+    this.ground.constant = -(this.heightAt?.(x, y) ?? 0);
   }
 
   /** Двигает камеру так, чтобы точка земли `anchor` оказалась под (x, y). */
@@ -99,6 +111,7 @@ export class CameraRig {
       this.trail = [];
       if (this.pointers.size === 1) {
         this.tap = { x: e.clientX, y: e.clientY, time: performance.now() };
+        this.grip(e.clientX, e.clientY);
         this.anchor = this.groundAt(e.clientX, e.clientY);
         this.grab = this.onGrab?.(e.clientX, e.clientY) ?? null;
       } else {
@@ -163,6 +176,7 @@ export class CameraRig {
       'wheel',
       (e) => {
         e.preventDefault();
+        this.grip(e.clientX, e.clientY);
         const anchor = this.groundAt(e.clientX, e.clientY);
         const step = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
         this.flight = null;

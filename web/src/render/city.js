@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { KIND, TERRAIN, isStamp, hash } from '../codes.js';
 import { getModel, modelName } from '../models/registry.js';
+import { box, part } from '../models/geometry.js';
 import { CHIMNEYS } from '../models/buildings.js';
 import { piece, SIDES } from '../models/pieces.js';
 import { CHUNK } from './terrain.js';
@@ -12,6 +13,40 @@ const RISE = 0.55; // сколько секунд вырастает новая 
 const PUFFS = 3;
 const MAX_SMOKE = 80;
 const WALLISH = new Set([KIND.WALL, KIND.GATE, KIND.TOWER]);
+const PLINTH = 0x9f998c;
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Дорога на боковом склоне иначе выглядит серым пятном, поэтому её свет
+ * считается почти как на ровном месте: нормали граней наклонены к небу.
+ */
+function softLight(geometry) {
+  const p = geometry.attributes.position;
+  const n = geometry.attributes.normal;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i);
+    b.fromBufferAttribute(p, i + 1).sub(a);
+    c.fromBufferAttribute(p, i + 2).sub(a);
+    b.cross(c).normalize().lerp(UP, 0.75).normalize();
+    for (let k = i; k < i + 3; k++) n.setXYZ(k, b.x, b.y, b.z);
+  }
+  return geometry;
+}
+
+const isPlanted = (kind) => kind >= KIND.OAK && kind <= KIND.BIRCH;
+// Эти встают на любой склон; остальным нужна ровная площадка.
+const onSlope = (kind) => isPlanted(kind) || kind === KIND.GATE || kind === KIND.TOWER;
+
+/** Высота, на которой стоит постройка с основанием w×h. */
+export function baseHeight(relief, { kind, x, y, w, h }) {
+  if (isPlanted(kind)) return relief.at(x + 0.5, y + 0.5) - 0.04;
+  const { low, high } = relief.range(x, y, w, h);
+  return onSlope(kind) ? low : high;
+}
 
 /**
  * Куда смотрят соседи клетки. `has(x, y)` отвечает, тянуться ли в эту клетку.
@@ -53,7 +88,7 @@ export function turnOf(map, { kind, x, y, rot }) {
   return (rot * Math.PI) / 2;
 }
 
-export function createCity(map, materials) {
+export function createCity(map, materials, relief) {
   const group = new THREE.Group();
   const across = Math.ceil(map.size / CHUNK);
   const chunks = [];
@@ -71,7 +106,7 @@ export function createCity(map, materials) {
   function place(object) {
     const turn = turnOf(map, object);
     const scale = isStamp(object.kind) && object.kind <= KIND.BIRCH ? 1.05 + hash(object.x, object.y, 42) * 0.25 : 1;
-    dummy.position.set(object.x + object.w / 2, 0, object.y + object.h / 2);
+    dummy.position.set(object.x + object.w / 2, baseHeight(relief, object), object.y + object.h / 2);
     dummy.rotation.set(0, turn, 0);
     dummy.scale.setScalar(scale);
     dummy.updateMatrix();
@@ -79,7 +114,7 @@ export function createCity(map, materials) {
   }
 
   function extras(object, name) {
-    const center = new THREE.Vector3(object.x + object.w / 2, 0, object.y + object.h / 2);
+    const center = new THREE.Vector3(object.x + object.w / 2, baseHeight(relief, object), object.y + object.h / 2);
     const turn = turnOf(map, object);
     const spot = ([x, y, z]) => new THREE.Vector3(x, y, z).applyAxisAngle(THREE.Object3D.DEFAULT_UP, turn).add(center);
     if (object.kind === KIND.WINDMILL) {
@@ -93,9 +128,11 @@ export function createCity(map, materials) {
     if (CHIMNEYS[name]) smokers.set(object.id, spot(CHIMNEYS[name]));
   }
 
-  function lineMesh(x0, y0) {
+  /** Дороги и всё, что тянется линией, на куске карты: мостовая и отдельно то, что возвышается. */
+  function lineMeshes(x0, y0, objects) {
     const parts = [];
-    const add = (geometry, x, z) => parts.push(geometry.clone().translate(x, 0, z));
+    const paving = [];
+    const add = (geometry, x, z, list = parts) => list.push(relief.drape(geometry, x, z));
     const road = links(map, KIND.ROAD);
     const wall = links(map, KIND.WALL);
     const fence = links(map, KIND.FENCE);
@@ -105,20 +142,45 @@ export function createCity(map, materials) {
         const i = y * map.size + x;
         if (map.roads[i]) {
           const water = map.terrain[i] === TERRAIN.WATER;
-          add(piece(water ? 'bridge' : 'road', maskAt(x, y, road), water ? 0 : i % 4), x + 0.5, y + 0.5);
-          if (!water && paved(x + 1, y) && paved(x, y + 1) && paved(x + 1, y + 1)) add(piece('corner'), x + 1, y + 1);
+          add(piece(water ? 'bridge' : 'road', maskAt(x, y, road), water ? 0 : i % 4), x, y, water ? parts : paving);
+          if (!water && paved(x + 1, y) && paved(x, y + 1) && paved(x + 1, y + 1)) {
+            // Площадь между дорогами заливаем, только если она вся на одном уровне.
+            const { low, high } = relief.range(x, y, 2, 2);
+            if (low === high) paving.push(piece('corner').clone().translate(x + 1, high, y + 1));
+          }
         }
         const below = map.objects.get(map.occupied[i])?.kind;
         // Из башни тоже выходят куски стены, чтобы не было щели.
         const stone = below === KIND.WALL || (below === KIND.TOWER && maskAt(x, y, wall));
-        if (stone) add(piece('wall', maskAt(x, y, wall)), x + 0.5, y + 0.5);
-        if (below === KIND.FENCE) add(piece('fence', maskAt(x, y, fence)), x + 0.5, y + 0.5);
+        if (stone) add(piece('wall', maskAt(x, y, wall)), x, y);
+        if (below === KIND.FENCE) add(piece('fence', maskAt(x, y, fence)), x, y);
       }
     }
-    if (!parts.length) return null;
-    const mesh = new THREE.Mesh(mergeGeometries(parts), materials.models);
-    mesh.geometry.computeBoundingSphere();
-    return mesh;
+    // Дом из старого сохранения мог оказаться на склоне: подводим под него фундамент.
+    for (const object of objects) {
+      if (onSlope(object.kind) || object.kind === KIND.WALL || object.kind === KIND.FENCE) continue;
+      const { low, high } = relief.range(object.x, object.y, object.w, object.h);
+      if (high === low) continue;
+      parts.push(
+        part(box(object.w - 0.06, high - low + 0.02, object.h - 0.06), PLINTH, {
+          x: object.x + object.w / 2,
+          y: (high + low) / 2 - 0.01,
+          z: object.y + object.h / 2,
+        }),
+      );
+    }
+    const meshes = [];
+    if (parts.length) {
+      const mesh = new THREE.Mesh(mergeGeometries(parts), materials.models);
+      mesh.castShadow = true;
+      meshes.push(mesh);
+    }
+    if (paving.length) meshes.push(new THREE.Mesh(softLight(mergeGeometries(paving)), materials.ground));
+    for (const mesh of meshes) {
+      mesh.geometry.computeBoundingSphere();
+      mesh.receiveShadow = true;
+    }
+    return meshes;
   }
 
   function clear(chunk) {
@@ -160,10 +222,12 @@ export function createCity(map, materials) {
       // С запасом по высоте, чтобы растущую постройку не отсекло.
       mesh.computeBoundingSphere();
       mesh.boundingSphere.radius += 2;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       chunk.group.add(mesh);
     }
-    const lines = lineMesh((k % across) * CHUNK, Math.floor(k / across) * CHUNK);
-    if (lines) chunk.group.add(lines);
+    const lines = lineMeshes((k % across) * CHUNK, Math.floor(k / across) * CHUNK, byChunk.get(k) ?? []);
+    if (lines.length) chunk.group.add(...lines);
     chunks[k] = chunk;
     group.add(chunk.group);
   }
@@ -237,10 +301,13 @@ export function createCity(map, materials) {
       for (const id of ids) born.set(id, now);
       grow(now);
     },
+    /** Возвращает true, пока что-то растёт (тогда надо обновлять тени). */
     update(time) {
+      const growing = born.size > 0;
       grow(time);
       puff(time);
       for (const [id, blades] of spinners) blades.rotation.z = -time * 0.9 - hash(id, 2, 5) * 6;
+      return growing;
     },
   };
 }

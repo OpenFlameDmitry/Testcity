@@ -1,8 +1,9 @@
-// Земля: плоские клетки, берега и обрыв по краю карты. Нарезана на куски,
+// Земля: холмы и террасы, берега и обрыв по краю карты. Нарезана на куски,
 // чтобы видеокарта рисовала только то, что на экране.
 
 import * as THREE from 'three';
 import { TERRAIN, isTree, hash } from '../codes.js';
+import { STEP, GRID, mainSplit } from './relief.js';
 
 export const CHUNK = 16;
 export const WATER_BED = -0.45;
@@ -16,6 +17,9 @@ const ROCK = new THREE.Color(0xa9a794);
 const BED = new THREE.Color(0x679791);
 const SOIL = new THREE.Color(0xb08a5c);
 const DEEP_SOIL = new THREE.Color(0x806045);
+const CLIFF = new THREE.Color(0xa58f6c);
+const CLIFF_DARK = new THREE.Color(0x8f7a5c);
+const CLIFF_LIGHT = new THREE.Color(0xb9a47e);
 
 /** Крупные мягкие пятна на траве. */
 function patches(x, z) {
@@ -36,23 +40,25 @@ const SIDES = [
   [0, -1, [0, 0], [1, 0]],
 ];
 
-export function createTerrain(map, material) {
+export function createTerrain(map, material, relief) {
   const { size, terrain } = map;
   const inside = (x, z) => x >= 0 && z >= 0 && x < size && z < size;
-  const height = (x, z) =>
-    !inside(x, z) ? EDGE_DEPTH : terrain[z * size + x] === TERRAIN.WATER ? WATER_BED : 0;
+  const wet = (x, z) => terrain[z * size + x] === TERRAIN.WATER;
 
-  // Мягкая тень в углах рядом с деревьями и горами.
-  const shade = (cx, cz) => {
-    let crowd = 0;
-    for (let dz = -1; dz <= 0; dz++) {
-      for (let dx = -1; dx <= 0; dx++) {
-        if (!inside(cx + dx, cz + dz)) continue;
-        const i = (cz + dz) * size + cx + dx;
-        if (isTree(map.features[i]) || terrain[i] === TERRAIN.MOUNTAIN) crowd++;
+  // Подножие склона темнее, кромка обрыва чуть светлее: так уступы читаются.
+  const cornerLight = (cx, cz) => {
+    const here = relief.level(cx, cz);
+    let higher = 0;
+    let lower = 0;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const step = relief.level(cx + dx, cz + dz) - here;
+        if (step > 0) higher++;
+        else if (step < 0) lower++;
       }
     }
-    return 1 - crowd * 0.055;
+    const crest = higher === 0 && lower > 0 ? 1.06 : 1;
+    return (1 - Math.min(higher, 4) * 0.06) * crest * (1 + here * 0.04);
   };
 
   const color = new THREE.Color();
@@ -79,7 +85,7 @@ export function createTerrain(map, material) {
     let n = 0;
     for (let z = cz - 1; z <= cz; z++) {
       for (let x = cx - 1; x <= cx; x++) {
-        if (!inside(x, z) || terrain[z * size + x] === TERRAIN.WATER) continue;
+        if (!inside(x, z) || wet(x, z)) continue;
         const tile = tileColor(x, z);
         r += tile.r;
         g += tile.g;
@@ -92,50 +98,101 @@ export function createTerrain(map, material) {
 
   const scaled = (rgb, k) => [rgb[0] * k, rgb[1] * k, rgb[2] * k];
 
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+
+  /** Склон: мелкая сетка; крутая середина — камень, кромки — трава. */
+  function slope(x, z, tints, triangle, quad) {
+    const { low, high } = relief.range(x, z);
+    // Цвет травы в точке (u, v) клетки — между цветами её углов.
+    const grass = (u, v) =>
+      [0, 1, 2].map(
+        (k) => (tints[0][k] * (1 - u) + tints[3][k] * u) * (1 - v) + (tints[1][k] * (1 - u) + tints[2][k] * u) * v,
+      );
+    const point = (i, j) => ({ at: [x + i / GRID, relief.node(x, z, i, j), z + j / GRID], u: i / GRID, v: j / GRID });
+    for (let j = 0; j < GRID; j++) {
+      for (let i = 0; i < GRID; i++) {
+        const cell = [point(i, j), point(i, j + 1), point(i + 1, j + 1), point(i + 1, j)];
+        const main = mainSplit(cell[0].at[1], cell[3].at[1], cell[1].at[1], cell[2].at[1]);
+        const orders = main ? [[0, 1, 2], [0, 2, 3]] : [[0, 1, 3], [1, 2, 3]];
+        orders.forEach((order, half) => {
+          const points = order.map((n) => cell[n]);
+          const part = ((points[0].at[1] + points[1].at[1] + points[2].at[1]) / 3 - low) / (high - low);
+          let colors;
+          if (part > 0.1 && part < 0.9) {
+            const tone = hash(x * GRID + i, z * GRID + j, 12 + half);
+            const rock = tone < 0.35 ? CLIFF_DARK : tone < 0.7 ? CLIFF : CLIFF_LIGHT;
+            // Низ уступа темнее верха.
+            const k = 0.86 + part * 0.2;
+            colors = points.map(() => [rock.r * k, rock.g * k, rock.b * k]);
+          } else {
+            colors = points.map((p) => grass(p.u, p.v));
+          }
+          triangle(points.map((p) => p.at), colors);
+        });
+      }
+    }
+  }
+
   function build(cx, cz) {
     const positions = [];
     const normals = [];
     const colors = [];
-    const indices = [];
-    const quad = (corners, normal, tints) => {
-      const base = positions.length / 3;
-      corners.forEach((corner, n) => {
-        positions.push(...corner);
-        normals.push(...normal);
+    const triangle = (points, tints) => {
+      a.fromArray(points[0]);
+      b.fromArray(points[1]).sub(a);
+      c.fromArray(points[2]).sub(a);
+      normal.crossVectors(b, c).normalize();
+      for (let n = 0; n < 3; n++) {
+        positions.push(...points[n]);
+        normals.push(normal.x, normal.y, normal.z);
         colors.push(...tints[n]);
-      });
-      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    };
+    const quad = (points, tints) => {
+      for (const order of [[0, 1, 2], [0, 2, 3]]) {
+        triangle(order.map((n) => points[n]), order.map((n) => tints[n]));
+      }
     };
 
     for (let z = cz; z < Math.min(cz + CHUNK, size); z++) {
       for (let x = cx; x < Math.min(cx + CHUNK, size); x++) {
-        const h = height(x, z);
-        const corners = [[x, z], [x, z + 1], [x + 1, z + 1], [x + 1, z]];
+        const water = wet(x, z);
+        const sloped = !water && !relief.isFlat(x, z);
         // Еле заметная разница клеток, чтобы угадывалась сетка для стройки.
         const light = 0.985 + hash(x, z, 4) * 0.03;
-        quad(
-          corners.map(([cx, cz]) => [cx, h, cz]),
-          [0, 1, 0],
-          corners.map(([cx, cz]) => {
-            const rgb = h < 0 ? [BED.r, BED.g, BED.b] : cornerColor(cx, cz);
-            return scaled(rgb, shade(cx, cz) * light);
-          }),
+        const corners = [[x, z], [x, z + 1], [x + 1, z + 1], [x + 1, z]];
+        const tints = corners.map(([px, pz]) =>
+          water ? scaled([BED.r, BED.g, BED.b], light) : scaled(cornerColor(px, pz), cornerLight(px, pz) * light),
         );
+
+        if (sloped) slope(x, z, tints, triangle, quad);
+        else {
+          const y = water ? WATER_BED : relief.level(x, z) * STEP;
+          quad(corners.map(([px, pz]) => [px, y, pz]), tints);
+        }
+
         for (const [dx, dz, from, to] of SIDES) {
-          const low = height(x + dx, z + dz);
-          if (low >= h) continue;
-          const soil = h < 0 ? DEEP_SOIL : SOIL;
+          const nx = x + dx;
+          const nz = z + dz;
+          // Стенка нужна только над водой и по краю карты: суша с сушей сходится угол в угол.
+          let bottom;
+          if (!inside(nx, nz)) bottom = EDGE_DEPTH;
+          else if (!water && wet(nx, nz)) bottom = WATER_BED;
+          else continue;
+          const soil = water ? DEEP_SOIL : SOIL;
           const rgb = [soil.r, soil.g, soil.b];
-          quad(
-            [
-              [x + from[0], h, z + from[1]],
-              [x + to[0], h, z + to[1]],
-              [x + to[0], low, z + to[1]],
-              [x + from[0], low, z + from[1]],
-            ],
-            [dx, 0, dz],
-            [rgb, rgb, scaled(rgb, 0.72), scaled(rgb, 0.72)],
-          );
+          const parts = sloped ? GRID : 1;
+          for (let n = 0; n < parts; n++) {
+            const [p, q] = [n / parts, (n + 1) / parts].map((t) => {
+              const px = x + from[0] + (to[0] - from[0]) * t;
+              const pz = z + from[1] + (to[1] - from[1]) * t;
+              return [px, water ? WATER_BED : relief.at(px, pz), pz];
+            });
+            quad([p, q, [q[0], bottom, q[2]], [p[0], bottom, p[2]]], [rgb, rgb, scaled(rgb, 0.72), scaled(rgb, 0.72)]);
+          }
         }
       }
     }
@@ -144,7 +201,6 @@ export function createTerrain(map, material) {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geometry.setIndex(indices);
     geometry.computeBoundingSphere();
     return geometry;
   }
@@ -159,6 +215,8 @@ export function createTerrain(map, material) {
       meshes[k].geometry = geometry;
     } else {
       meshes[k] = new THREE.Mesh(geometry, material);
+      meshes[k].castShadow = true;
+      meshes[k].receiveShadow = true;
       group.add(meshes[k]);
     }
   };

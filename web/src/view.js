@@ -10,6 +10,18 @@ import { createCity } from './render/city.js';
 import { createGhost } from './render/ghost.js';
 import { buildCamp } from './render/camp.js';
 import { createMarker } from './render/marker.js';
+import { createRelief } from './render/relief.js';
+import { createShade, withShade } from './render/ao.js';
+
+// three.js (0.188) берёт на каждую точку пять выборок из карты теней — для телефона дорого.
+// Одна выборка с аппаратным сглаживанием даёт почти такой же край.
+THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+  /shadow = \(\s*texture\( shadowMap[\s\S]*?\) \* 0\.2;/,
+  'shadow = texture( shadowMap, shadowCoord.xyz );',
+);
+
+/** Откуда светит солнце: слева и чуть спереди, тени ложатся вправо и назад. */
+const SUN = new THREE.Vector3(-0.55, 0.8, 0.38).normalize();
 
 /** Что сейчас на каждой клетке — чтобы после стройки перерисовать только изменившееся. */
 function snapshot(map) {
@@ -27,10 +39,24 @@ export class GameView {
     this.scene.background = new THREE.Color(0x96a7c2);
     this.camera = new THREE.PerspectiveCamera(32, 1, 1, 400);
 
-    const sky = new THREE.HemisphereLight(0xeef6ff, 0xb39a72, 1.9);
-    const sun = new THREE.DirectionalLight(0xfff0d2, 1.75);
-    sun.position.set(-0.55, 1, 0.45);
-    this.scene.add(sky, sun);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Солнце неподвижно, поэтому тени пересчитываются только когда что-то меняется.
+    this.renderer.shadowMap.autoUpdate = false;
+
+    // Общий мягкий свет неба и тёплое солнце с тенями.
+    // Свет неба тёплый, чтобы теневые стороны не выглядели серыми.
+    const sky = new THREE.HemisphereLight(0xeaeffb, 0xc2a57e, 1.85);
+    const sun = new THREE.DirectionalLight(0xffe6bc, 1.9);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 220;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.03;
+    sun.shadow.intensity = 0.78;
+    this.sun = sun;
+    this.scene.add(sky, sun, sun.target);
 
     this.marker = createMarker();
     this.ghost = createGhost();
@@ -43,6 +69,7 @@ export class GameView {
         else onTile(null);
       },
       onGrab,
+      heightAt: (x, y) => this.pointAt(x, y)?.y,
     });
 
     // Если кадры проседают, картинка рисуется чуть менее чётко.
@@ -69,12 +96,15 @@ export class GameView {
   setMap(map) {
     this.map = map;
     this.rig.size = map.size;
+    this.relief = createRelief(map);
+    this.ghost.setRelief(this.relief);
     if (!this.mist) {
       this.mist = createMist(map.size);
       const lambert = (flatShading) =>
         withMist(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading }), this.mist.uniforms);
+      this.shade = createShade(map.size);
       this.materials = {
-        ground: lambert(false),
+        ground: withShade(lambert(false), this.shade.texture),
         models: lambert(true),
         water: createWaterMaterial(this.mist.uniforms),
         smoke: withMist(
@@ -84,6 +114,7 @@ export class GameView {
       };
     }
     this.mist.setExplored(map.explored);
+    this.shade.setMap(map);
 
     if (this.world) {
       this.scene.remove(this.world);
@@ -94,9 +125,9 @@ export class GameView {
     }
     const camp = buildCamp(map.start, this.materials.models);
     this.flame = camp.flame;
-    this.terrain = createTerrain(map, this.materials.ground);
-    this.scatter = createScatter(map, this.materials.models);
-    this.city = createCity(map, this.materials);
+    this.terrain = createTerrain(map, this.materials.ground, this.relief);
+    this.scatter = createScatter(map, this.materials.models, this.relief);
+    this.city = createCity(map, this.materials, this.relief);
     this.codes = snapshot(map);
     this.world = new THREE.Group();
     this.world.add(
@@ -109,6 +140,7 @@ export class GameView {
     this.scene.add(this.world);
     this.ghost.hide();
     this.select(null);
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   /** Перерисовывает то, что изменилось после стройки или сноса. */
@@ -143,6 +175,8 @@ export class GameView {
     this.city.refresh(dirty);
     // Стены и заборы рисуются сплошной линией и из земли не растут.
     this.city.rise([...fresh], performance.now() / 1000);
+    this.shade.rebuild(dirty);
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   home(animate) {
@@ -156,9 +190,14 @@ export class GameView {
     this.mist.uniforms.uReveal.value = on ? 1 : 0;
   }
 
+  /** Точка земли (с учётом холмов) под точкой экрана или null. */
+  pointAt(x, y) {
+    return this.relief ? this.relief.pick(this.rig.rayAt(x, y)) : null;
+  }
+
   /** Клетка под точкой экрана или null. */
   tileAt(x, y) {
-    const point = this.rig.groundAt(x, y);
+    const point = this.pointAt(x, y);
     const inside = point && point.x >= 0 && point.z >= 0 && point.x < this.map.size && point.z < this.map.size;
     return inside ? { x: Math.floor(point.x), y: Math.floor(point.z) } : null;
   }
@@ -177,9 +216,10 @@ export class GameView {
   /** Видна ли постройка целиком (снизу место занято панелью). */
   shows(x, y, w, h) {
     const corner = new THREE.Vector3();
+    const base = this.relief.range(x, y, w, h).high;
     this.camera.updateMatrixWorld();
     for (let n = 0; n < 8; n++) {
-      corner.set(x + (n & 1 ? w : 0), n & 2 ? 2 : 0, y + (n & 4 ? h : 0)).project(this.camera);
+      corner.set(x + (n & 1 ? w : 0), base + (n & 2 ? 2 : 0), y + (n & 4 ? h : 0)).project(this.camera);
       if (Math.abs(corner.x) > 0.95 || corner.y > 0.92 || corner.y < -0.5) return false;
     }
     return true;
@@ -193,8 +233,25 @@ export class GameView {
   select(tile, w = 1, h = 1, color = 0xfff6b8) {
     this.marker.visible = !!tile;
     if (!tile) return;
-    this.marker.userData.fit(w, h, color);
-    this.marker.position.set(tile.x + w / 2, 0.08, tile.y + h / 2);
+    this.marker.userData.fit(this.relief, tile.x, tile.y, w, h, color);
+  }
+
+  /** Тени рисуются для куска карты вокруг камеры; когда она уходит, свет переезжает следом. */
+  aimSun() {
+    const { target, distance } = this.rig;
+    const half = Math.ceil((distance * 0.85 + 8) / 6) * 6;
+    const x = Math.round(target.x / 6) * 6;
+    const z = Math.round((target.z - distance * 0.08) / 6) * 6;
+    const box = `${x}:${z}:${half}`;
+    if (box === this.sunBox) return;
+    this.sunBox = box;
+    const camera = this.sun.shadow.camera;
+    camera.left = camera.bottom = -half;
+    camera.right = camera.top = half;
+    camera.updateProjectionMatrix();
+    this.sun.target.position.set(x, 0, z);
+    this.sun.position.set(x, 0, z).addScaledVector(SUN, 100);
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   start() {
@@ -207,10 +264,12 @@ export class GameView {
     const time = now / 1000;
 
     this.rig.update(dt);
+    this.aimSun();
     this.mist.uniforms.uTime.value = time;
     this.flame.scale.set(1.5, 1.5 * (1 + Math.sin(time * 11) * 0.12 + Math.sin(time * 17) * 0.08), 1.5);
-    this.marker.scale.setScalar(1 + Math.sin(time * 4) * 0.02);
-    this.city.update(time);
+    const pulse = 1 + Math.sin(time * 4) * 0.02;
+    this.marker.scale.set(pulse, 1, pulse);
+    if (this.city.update(time)) this.renderer.shadowMap.needsUpdate = true;
     this.ghost.update(time);
     this.renderer.render(this.scene, this.camera);
     this.measure(now);
@@ -231,8 +290,9 @@ export class GameView {
 
   tune(fps) {
     const before = this.quality;
-    if (fps < 33 && this.quality > 0.55) this.quality -= 0.15;
-    else if (fps > 55 && this.quality < 1) this.quality = Math.min(1, this.quality + 0.05);
+    // Держим плавность около 60 кадров: при просадке рисуем чуть менее чётко.
+    if (fps < 50 && this.quality > 0.55) this.quality -= 0.1;
+    else if (fps > 57 && this.quality < 1) this.quality = Math.min(1, this.quality + 0.05);
     if (before !== this.quality) this.resize();
   }
 }
